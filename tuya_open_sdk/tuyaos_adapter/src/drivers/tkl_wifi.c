@@ -890,8 +890,10 @@ OPERATE_RET tkl_wifi_station_connect(const int8_t *ssid, const int8_t *passwd)
     wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     //wifi_cfg.sta.btm_enabled = 1;
     wifi_cfg.sta.listen_interval = TKL_WIFI_LISTEN_INTERVAL_DEF;
-    //wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_WPA3_PSK;
-    wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+    /* Use WPA2 as baseline for better compatibility with common home APs.
+     * WPA3/WPA2 mixed APs are still accepted while avoiding over-strict
+     * thresholds that can cause association failures on some routers. */
+    wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     wifi_cfg.sta.pmf_cfg.capable = true;
     wifi_cfg.sta.pmf_cfg.required = false;
     wifi_cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;

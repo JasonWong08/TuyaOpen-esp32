@@ -11,7 +11,13 @@ message(STATUS "IDF_TOOLS_PATH: ${IDF_TOOLS_PATH}")
 set(PLATFORM_PUBINC_2 
     ${IDF_PATH}/components/mbedtls/mbedtls/include
     ${IDF_PATH}/components/mbedtls/port/include
+    ${IDF_PATH}/components/esp_rom/include
+    ${IDF_PATH}/components/esp_rom/${TOS_PROJECT_CHIP}/include
+    ${IDF_PATH}/components/hal/include
+    ${IDF_PATH}/components/hal/${TOS_PROJECT_CHIP}/include
     ${IDF_PATH}/components/soc/${TOS_PROJECT_CHIP}/include
+    ${IDF_PATH}/components/soc/include
+    ${IDF_PATH}/components/esp_common/include
     ${PLATFORM_PATH}/tuya_open_sdk/build/config
     ${PLATFORM_PATH}/tuya_open_sdk/managed_components/lvgl__lvgl/src
     ${PLATFORM_PATH}/tuya_open_sdk/managed_components/lvgl__lvgl
