@@ -240,10 +240,6 @@ int tkl_uart_read(TUYA_UART_NUM_E port_id, void *buff, uint16_t len)
 #if (defined (UART_NUM0_TX_PIN)) && (defined (UART_NUM0_RX_PIN))
 #define TKL_UART_NUM_0_TXD  (UART_NUM0_TX_PIN)
 #define TKL_UART_NUM_0_RXD  (UART_NUM0_RX_PIN)
-#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
-// ESP32-C3/C6 default UART0: TX=GPIO21, RX=GPIO20
-#define TKL_UART_NUM_0_TXD  (GPIO_NUM_21)
-#define TKL_UART_NUM_0_RXD  (GPIO_NUM_20)
 #else  // default esp32s3
 #define TKL_UART_NUM_0_TXD  (GPIO_NUM_43)
 #define TKL_UART_NUM_0_RXD  (GPIO_NUM_44)

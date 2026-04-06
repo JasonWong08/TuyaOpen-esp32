@@ -52,20 +52,6 @@ static TKL_I2S_GPIO_CFG_T sg_i2s_gpio_cfg[TUYA_I2S_NUM_MAX] = {
     {GPIO_NUM_5, GPIO_NUM_4, GPIO_NUM_6},   // I2S0
     {GPIO_NUM_15, GPIO_NUM_16, GPIO_NUM_7}, // I2S1
 };
-#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
-// ESP32-C3/C6 only has one I2S peripheral (I2S0).
-// ES8311 codec driver (tdd_audio_8311_codec.c) manages I2S pins directly,
-// so these values serve as compile-time defaults only.
-static TKL_I2S_GPIO_CFG_T sg_i2s_gpio_cfg[TUYA_I2S_NUM_MAX] = {
-    {GPIO_NUM_12, GPIO_NUM_8, GPIO_NUM_7},    // I2S0: BCK=12, WS=8, DOUT=7
-    {GPIO_NUM_NC, GPIO_NUM_NC, GPIO_NUM_NC},  // I2S1: N/A
-};
-#else
-// Generic fallback
-static TKL_I2S_GPIO_CFG_T sg_i2s_gpio_cfg[TUYA_I2S_NUM_MAX] = {
-    {GPIO_NUM_NC, GPIO_NUM_NC, GPIO_NUM_NC},
-    {GPIO_NUM_NC, GPIO_NUM_NC, GPIO_NUM_NC},
-};
 #endif
 
 static TKL_I2S_HANDLE_T sg_i2s_hdl[TUYA_I2S_NUM_MAX] = {0};
