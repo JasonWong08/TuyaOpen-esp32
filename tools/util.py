@@ -115,40 +115,6 @@ def execute_idf_commands(root, cmd, directory) -> bool:
     idf_tools_path = os.path.join(root, ".espressif")
     os.environ["IDF_PATH"] = idf_path
     os.environ["IDF_TOOLS_PATH"] = idf_tools_path
-
-    # Strip any Python virtual environment or Conda environment from PATH/env
-    # before sourcing ESP-IDF's export.sh.
-    #
-    # ESP-IDF's detect_python.sh picks the FIRST python3/python found in PATH
-    # and derives the venv name from its version (e.g. idf5.4_py3.10_env).
-    # If a TuyaOpen .venv (or an active conda env with a different Python
-    # version) is in PATH first, ESP-IDF resolves the wrong venv name and
-    # aborts with "ESP-IDF Python virtual environment not found".
-    #
-    # Fix: remove ALL non-system Python prefix directories from PATH and
-    # unset the matching environment variables so detect_python.sh falls
-    # through to the plain system python3 (/usr/bin/python3).
-
-    # 1. Remove TuyaOpen virtualenv
-    virtual_env = os.environ.pop("VIRTUAL_ENV", None)
-
-    # 2. Remove conda/mamba/miniforge env directories
-    conda_prefix = os.environ.pop("CONDA_PREFIX", None)
-    os.environ.pop("CONDA_DEFAULT_ENV", None)
-    os.environ.pop("CONDA_SHLVL", None)
-    # Remove stacked conda layer variables (CONDA_PREFIX_1, _2, …)
-    for key in [k for k in list(os.environ.keys()) if k.startswith("CONDA_PREFIX_")]:
-        os.environ.pop(key, None)
-
-    # 3. Rebuild PATH excluding all venv/conda bin directories
-    _drop_keywords = (".venv", "venv/bin", "conda", "miniforge", "mambaforge", "mamba")
-    current_path = os.environ.get("PATH", "")
-    cleaned_path = os.pathsep.join(
-        p for p in current_path.split(os.pathsep)
-        if not any(kw in p for kw in _drop_keywords)
-    )
-    os.environ["PATH"] = cleaned_path
-
     if get_system_name() == "windows":
         export_bat = os.path.join(idf_path, "export.bat")
         command = f"{export_bat} && "

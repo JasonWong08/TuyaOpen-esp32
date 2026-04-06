@@ -179,14 +179,6 @@ __EXIT:
 
 OPERATE_RET audio_afe_processor_init(void)
 {
-#ifndef CONFIG_SPIRAM
-    /* ESP32-C3 and other no-PSRAM targets: AFE requires PSRAM for its internal
-     * ring buffers (AFE_MEMORY_ALLOC_MORE_PSRAM).  Attempting to initialise it
-     * on a no-PSRAM platform exhausts the heap and corrupts memory.
-     * In push-to-talk (manual VAD) mode the AFE is not required, so skip it. */
-    ESP_LOGW(TAG, "No PSRAM – AFE processor skipped (use manual VAD / push-to-talk mode)");
-    return OPRT_OK;
-#else
     OPERATE_RET rt = OPRT_OK;
 
     rt = __esp_afe_init();
@@ -215,18 +207,17 @@ OPERATE_RET audio_afe_processor_init(void)
     sg_afe_proce.is_init = true;
 
     return OPRT_OK;
-#endif /* CONFIG_SPIRAM */
 }
 void auio_afe_processor_feed(uint8_t *data, int len)
 {
     if(NULL == data || 0 == len) {
+        ESP_LOGE(TAG, "param is err");    
         return;
     }
 
     if(false == sg_afe_proce.is_init) {
-        /* AFE not initialised (e.g. no-PSRAM platform). Silently drop the
-         * audio frame so the I2S read task does not flood the log. */
-        return;
+        ESP_LOGE(TAG, "afe is not init");    
+        return;  
     }
 
     if(false == sg_afe_proce.is_start) {

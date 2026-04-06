@@ -125,9 +125,6 @@ def _suffix(param_data):
             suffix = "_usb_jtag"
         else:
             suffix = "_uart"
-    elif "esp32c3" == chip:
-        if param_data.get("CONFIG_PLATFORM_FLASHSIZE_16M", False):
-            suffix = "_16m"
 
     return suffix
 
