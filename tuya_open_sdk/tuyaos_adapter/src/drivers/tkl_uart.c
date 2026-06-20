@@ -10,6 +10,10 @@
  */
 
 // --- BEGIN: user defines and implements ---
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "tkl_uart.h"
 #include "tuya_error_code.h"
 #include "freertos/FreeRTOS.h"
@@ -22,244 +26,117 @@
 
 #define DBG_TAG "TKL_UART"
 
+#ifndef ENABLE_ESP32S3_USB_JTAG_ONLY
+#define ENABLE_ESP32S3_USB_JTAG_ONLY 0
+#endif
 
-#if ENABLE_ESP32S3_USB_JTAG_ONLY
-
-#include "driver/usb_serial_jtag.h"
-#define MAX_UART_NUM 1
-#define BUF_SIZE (512)
-
-TUYA_UART_IRQ_CB uart_rx_cb[MAX_UART_NUM];
-TaskHandle_t tkl_uart_thread = NULL;
-    
-static uint8_t *read_data = NULL;
-static int read_len = 0;
-static int read_offset = 0;
-
-static void tkl_uart_rx_process(void *args)
-{
-    while (1) {
-        read_offset = 0;
-        read_len = usb_serial_jtag_read_bytes(read_data, (BUF_SIZE - 1), 20 / portTICK_PERIOD_MS);
-        if (read_len) {
-            if (uart_rx_cb[TUYA_UART_NUM_0]) {
-                uart_rx_cb[TUYA_UART_NUM_0](TUYA_UART_NUM_0);
-            }
-        }
-    }
-}
-
-/**
- * @brief uart init
- * 
- * @param[in] port_id: uart port id, id index starts at 0
- *                     in linux platform, 
- *                         high 16 bits aslo means uart type, 
- *                                   it's value must be one of the TUYA_UART_TYPE_E type
- *                         the low 16bit - means uart port id
- *                         you can input like this TUYA_UART_PORT_ID(TUYA_UART_SYS, 2)
- * @param[in] cfg: uart config
- *
- * @return OPRT_OK on success. Others on error, please refer to tuya_error_code.h
- */
-OPERATE_RET tkl_uart_init(TUYA_UART_NUM_E port_id, TUYA_UART_BASE_CFG_T *cfg)
-{
-    BaseType_t ret;
-
-    // Configure USB SERIAL JTAG
-    usb_serial_jtag_driver_config_t usb_serial_jtag_config = {
-        .rx_buffer_size = BUF_SIZE,
-        .tx_buffer_size = BUF_SIZE,
-    };
-
-    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_serial_jtag_config));
-    ESP_LOGI("usb_serial_jtag echo", "USB_SERIAL_JTAG init done");
-
-    uart_rx_cb[port_id] = NULL;
-
-    read_data = (uint8_t *) malloc(BUF_SIZE);
-    if (read_data == NULL) {
-        ESP_LOGE("usb_serial_jtag echo", "no memory for read_data");
-        return OPRT_MALLOC_FAILED;
-    }
-
-    ret = xTaskCreate(tkl_uart_rx_process, "tkl_uart_thread", 4096, NULL, 4, &tkl_uart_thread);
-    if (ret != pdPASS) {
-        ESP_LOGI(DBG_TAG, "%s: xTaskCreate failed", __func__);
-        return OPRT_COM_ERROR;
-    }
-
-    return OPRT_OK;
-}
-
-/**
- * @brief uart deinit
- * 
- * @param[in] port_id: uart port id, id index starts at 0
- *                     in linux platform, 
- *                         high 16 bits aslo means uart type, 
- *                                   it's value must be one of the TUYA_UART_TYPE_E type
- *                         the low 16bit - means uart port id
- *                         you can input like this TUYA_UART_PORT_ID(TUYA_UART_SYS, 2)
- * @return OPRT_OK on success. Others on error, please refer to tuya_error_code.h
- */
-OPERATE_RET tkl_uart_deinit(TUYA_UART_NUM_E port_id)
-{
-    // --- BEGIN: user implements ---
-    if (NULL != tkl_uart_thread) {
-        vTaskDelete(tkl_uart_thread);
-        tkl_uart_thread = NULL;
-    }
-
-    if (read_data != NULL) {
-        free(read_data);
-        read_data = NULL;
-    }
-
-    return OPRT_OK;
-    // --- END: user implements --
-}
-
-/**
- * @brief uart write data
- * 
- * @param[in] port_id: uart port id, id index starts at 0
- *                     in linux platform, 
- *                         high 16 bits aslo means uart type, 
- *                                   it's value must be one of the TUYA_UART_TYPE_E type
- *                         the low 16bit - means uart port id
- *                         you can input like this TUYA_UART_PORT_ID(TUYA_UART_SYS, 2)
- * @param[in] data: write buff
- * @param[in] len:  buff len
- *
- * @return return > 0: number of data written; return <= 0: write errror
- */
-int tkl_uart_write(TUYA_UART_NUM_E port_id, void *buff, uint16_t len)
-{
-    if (TUYA_UART_NUM_0 == port_id) {
-
-        uint16_t write_len = len;
-        uint8_t *data = (uint8_t *) buff;
-
-        while (write_len > BUF_SIZE) {
-            usb_serial_jtag_write_bytes((const char *) data, BUF_SIZE, 20 / portTICK_PERIOD_MS);
-            write_len -= BUF_SIZE;
-            data += BUF_SIZE;
-        }
-
-        if (write_len > 0) {
-            usb_serial_jtag_write_bytes((const char *) data, write_len, 20 / portTICK_PERIOD_MS);
-            write_len = 0;
-        }
-        return len;
-    }
-
-    return -1;
-}
-
-
-/**
- * @brief enable uart rx interrupt and regist interrupt callback
- * 
- * @param[in] port_id: uart port id, id index starts at 0
- *                     in linux platform, 
- *                         high 16 bits aslo means uart type, 
- *                                   it's value must be one of the TUYA_UART_TYPE_E type
- *                         the low 16bit - means uart port id
- *                         you can input like this TUYA_UART_PORT_ID(TUYA_UART_SYS, 2)
- * @param[in] rx_cb: receive callback
- *
- * @return none
- */
-void tkl_uart_rx_irq_cb_reg(TUYA_UART_NUM_E port_id, TUYA_UART_IRQ_CB rx_cb)
-{
-    // --- BEGIN: user implements ---
-    uart_rx_cb[port_id] = rx_cb;
-
-    // --- END: user implements ---
-}
-
-/**
- * @brief regist uart tx interrupt callback
- * If this function is called, it indicates that the data is sent asynchronously through interrupt,
- * and then write is invoked to initiate asynchronous transmission.
- *  
- * @param[in] port_id: uart port id, id index starts at 0
- *                     in linux platform, 
- *                         high 16 bits aslo means uart type, 
- *                                   it's value must be one of the TUYA_UART_TYPE_E type
- *                         the low 16bit - means uart port id
- *                         you can input like this TUYA_UART_PORT_ID(TUYA_UART_SYS, 2)
- * @param[in] rx_cb: receive callback
- *
- * @return none
- */
-void tkl_uart_tx_irq_cb_reg(TUYA_UART_NUM_E port_id, TUYA_UART_IRQ_CB tx_cb)
-{
-    // --- BEGIN: user implements ---
-    return ;
-    // --- END: user implements ---
-}
-
-
-/**
- * @brief uart read data
- * 
- * @param[in] port_id: uart port id, id index starts at 0
- *                     in linux platform, 
- *                         high 16 bits aslo means uart type, 
- *                                   it's value must be one of the TUYA_UART_TYPE_E type
- *                         the low 16bit - means uart port id
- *                         you can input like this TUYA_UART_PORT_ID(TUYA_UART_SYS, 2)
- * @param[out] data: read data
- * @param[in] len:  buff len
- * 
- * @return return >= 0: number of data read; return < 0: read errror
- */
-int tkl_uart_read(TUYA_UART_NUM_E port_id, void *buff, uint16_t len)
-{
-    // --- BEGIN: user implements ---
-    uint16_t data_size = read_len - read_offset;
-    if (data_size > 0) {
-        if (len > data_size) {
-            len = data_size;
-        }
-        memcpy(buff, read_data + read_offset, len);
-        read_offset += len;
-
-        return len;
-    } else {
-        return 0;
-    }
-    // --- END: user implements --
-}
+#if ENABLE_ESP32S3_USB_JTAG_ONLY || (defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_USJ_ENABLE_USB_SERIAL_JTAG))
+#define TKL_UART0_USE_USB_SERIAL_JTAG 1
 #else
+#define TKL_UART0_USE_USB_SERIAL_JTAG 0
+#endif
+
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+#include "driver/usb_serial_jtag.h"
+#endif
 
 #define MAX_UART_NUM 2
+#define UART_USB_JTAG_BUF_SIZE (512)
 
-#if (defined (UART_NUM0_TX_PIN)) && (defined (UART_NUM0_RX_PIN))
-#define TKL_UART_NUM_0_TXD  (UART_NUM0_TX_PIN)
-#define TKL_UART_NUM_0_RXD  (UART_NUM0_RX_PIN)
-#else  // default esp32s3
-#define TKL_UART_NUM_0_TXD  (GPIO_NUM_43)
-#define TKL_UART_NUM_0_RXD  (GPIO_NUM_44)
+#if (defined(UART_NUM0_TX_PIN)) && (defined(UART_NUM0_RX_PIN))
+#define TKL_UART_NUM_0_TXD (UART_NUM0_TX_PIN)
+#define TKL_UART_NUM_0_RXD (UART_NUM0_RX_PIN)
+#else
+/* Kconfig 未指定 UART0 引脚时，按芯片选择默认脚（勿写死 S3 的 43/44，否则 C3/C6 编译失败） */
+#if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
+#define TKL_UART_NUM_0_TXD (GPIO_NUM_21)
+#define TKL_UART_NUM_0_RXD (GPIO_NUM_20)
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#define TKL_UART_NUM_0_TXD (GPIO_NUM_43)
+#define TKL_UART_NUM_0_RXD (GPIO_NUM_44)
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+#define TKL_UART_NUM_0_TXD (GPIO_NUM_1)
+#define TKL_UART_NUM_0_RXD (GPIO_NUM_3)
+#else
+#define TKL_UART_NUM_0_TXD (GPIO_NUM_43)
+#define TKL_UART_NUM_0_RXD (GPIO_NUM_44)
+#endif
 #endif
 
 #define TKL_UART_NUM_0_RTS  (UART_PIN_NO_CHANGE)
 #define TKL_UART_NUM_0_CTS  (UART_PIN_NO_CHANGE)
 
 
-#define TKL_UART_NUM_1_TXD  (GPIO_NUM_17)
-#define TKL_UART_NUM_1_RXD  (GPIO_NUM_18)
+#if defined(CONFIG_IDF_TARGET_ESP32)
+static int sg_uart1_txd = GPIO_NUM_10;  /* IO_MUX native default */
+static int sg_uart1_rxd = GPIO_NUM_9;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+static int sg_uart1_txd = GPIO_NUM_6;   /* avoids conflict with UART0 default RX GPIO17 */
+static int sg_uart1_rxd = GPIO_NUM_7;
+#else
+/* ESP32-S3 默认 UART1；your_chat_bot 机器狗走 second_uart 直连 IDF 时勿再 tal_uart_init(UART1) */
+static int sg_uart1_txd = GPIO_NUM_17;
+static int sg_uart1_rxd = GPIO_NUM_18;
+#endif
 #define TKL_UART_NUM_1_RTS  (UART_PIN_NO_CHANGE)
 #define TKL_UART_NUM_1_CTS  (UART_PIN_NO_CHANGE)
+
+void __tkl_uart1_set_txd_pin(TUYA_PIN_NAME_E pin)
+{
+    sg_uart1_txd = (int)pin;
+}
+
+void __tkl_uart1_set_rxd_pin(TUYA_PIN_NAME_E pin)
+{
+    sg_uart1_rxd = (int)pin;
+}
+
+void tkl_uart1_set_pins(int tx_gpio, int rx_gpio)
+{
+    sg_uart1_txd = tx_gpio;
+    sg_uart1_rxd = rx_gpio;
+}
 
 TaskHandle_t tkl_uart_thread = NULL;
 TUYA_UART_IRQ_CB uart_rx_cb[MAX_UART_NUM];
 QueueHandle_t tkl_uart_rx_queue[MAX_UART_NUM] = {NULL};
 static QueueSetHandle_t tkl_uart_queue_set = NULL;
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+static TaskHandle_t s_usb_jtag_thread = NULL;
+static uint8_t     *s_usb_jtag_read_data = NULL;
+static int          s_usb_jtag_read_len = 0;
+static int          s_usb_jtag_read_offset = 0;
+static bool         s_usb_jtag_driver_installed = false;
+#endif
 
 // --- END: user defines and implements ---
+
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+static bool tkl_uart_is_usb_jtag_port(uart_port_t uart_num)
+{
+    return uart_num == (uart_port_t)TUYA_UART_NUM_0;
+}
+
+static void tkl_usb_jtag_rx_process(void *args)
+{
+    (void)args;
+
+    while (1) {
+        s_usb_jtag_read_offset = 0;
+        s_usb_jtag_read_len =
+            usb_serial_jtag_read_bytes(s_usb_jtag_read_data, UART_USB_JTAG_BUF_SIZE - 1, 20 / portTICK_PERIOD_MS);
+        if (s_usb_jtag_read_len > 0 && uart_rx_cb[TUYA_UART_NUM_0]) {
+            uart_rx_cb[TUYA_UART_NUM_0](TUYA_UART_NUM_0);
+        }
+    }
+}
+#else
+static bool tkl_uart_is_usb_jtag_port(uart_port_t uart_num)
+{
+    (void)uart_num;
+    return false;
+}
+#endif
 
 static void tkl_uart_rx_process(void *args)
 {
@@ -335,6 +212,35 @@ OPERATE_RET tkl_uart_init(TUYA_UART_NUM_E port_id, TUYA_UART_BASE_CFG_T *cfg)
         return OPRT_INVALID_PARM;
     }
 
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+    if (tkl_uart_is_usb_jtag_port(uart_num)) {
+        if (!s_usb_jtag_driver_installed) {
+            usb_serial_jtag_driver_config_t usb_serial_jtag_config = {
+                .rx_buffer_size = UART_USB_JTAG_BUF_SIZE,
+                .tx_buffer_size = UART_USB_JTAG_BUF_SIZE,
+            };
+
+            ret = usb_serial_jtag_driver_install(&usb_serial_jtag_config);
+            if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+                ESP_LOGE(DBG_TAG, "%s: usb_serial_jtag_driver_install failed(ret=%d)", __func__, ret);
+                return OPRT_COM_ERROR;
+            }
+            s_usb_jtag_driver_installed = true;
+            ESP_LOGI(DBG_TAG, "USB_SERIAL_JTAG init done for UART0 CLI/log");
+        }
+
+        if (!s_usb_jtag_read_data) {
+            s_usb_jtag_read_data = (uint8_t *)malloc(UART_USB_JTAG_BUF_SIZE);
+            if (!s_usb_jtag_read_data) {
+                ESP_LOGE(DBG_TAG, "no memory for USB JTAG read buffer");
+                return OPRT_MALLOC_FAILED;
+            }
+        }
+
+        return OPRT_OK;
+    }
+#endif
+
     if (TUYA_UART_DATA_LEN_5BIT == cfg->databits) {
         uart_cfg.data_bits = UART_DATA_5_BITS;
     } else if (TUYA_UART_DATA_LEN_6BIT == cfg->databits) {
@@ -378,8 +284,8 @@ OPERATE_RET tkl_uart_init(TUYA_UART_NUM_E port_id, TUYA_UART_BASE_CFG_T *cfg)
 #endif
 
     if (UART_NUM_1 == uart_num) {
-        uart_txd = TKL_UART_NUM_1_TXD;
-        uart_rxd = TKL_UART_NUM_1_RXD;
+        uart_txd = sg_uart1_txd;
+        uart_rxd = sg_uart1_rxd;
         uart_cts = TKL_UART_NUM_1_CTS;
         uart_rts = TKL_UART_NUM_1_RTS;
     } else {
@@ -425,8 +331,28 @@ OPERATE_RET tkl_uart_deinit(TUYA_UART_NUM_E port_id)
 {
     // --- BEGIN: user implements ---
     uart_port_t uart_num = (uart_port_t)port_id;
-    if (uart_num > MAX_UART_NUM)
+    if (uart_num >= MAX_UART_NUM)
         return OPRT_INVALID_PARM;
+
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+    if (tkl_uart_is_usb_jtag_port(uart_num)) {
+        if (NULL != s_usb_jtag_thread) {
+            vTaskDelete(s_usb_jtag_thread);
+            s_usb_jtag_thread = NULL;
+        }
+        if (s_usb_jtag_read_data) {
+            free(s_usb_jtag_read_data);
+            s_usb_jtag_read_data = NULL;
+        }
+        s_usb_jtag_read_len = 0;
+        s_usb_jtag_read_offset = 0;
+        if (s_usb_jtag_driver_installed) {
+            usb_serial_jtag_driver_uninstall();
+            s_usb_jtag_driver_installed = false;
+        }
+        return OPRT_OK;
+    }
+#endif
     
     if (ESP_OK != uart_disable_rx_intr(uart_num)) {
         ESP_LOGE(DBG_TAG, "%s: call uart_disable_rx_intr failed", __func__);
@@ -466,14 +392,35 @@ int tkl_uart_write(TUYA_UART_NUM_E port_id, void *buff, uint16_t len)
     // --- BEGIN: user implements ---
     int ret;
     uart_port_t  uart_num = (uart_port_t)port_id; 
-    if (NULL == buff || 0 == len || uart_num > MAX_UART_NUM) {
+    if (NULL == buff || 0 == len || uart_num >= MAX_UART_NUM) {
         return OPRT_INVALID_PARM;
     }
+
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+    if (tkl_uart_is_usb_jtag_port(uart_num)) {
+        uint16_t write_len = len;
+        uint8_t *data = (uint8_t *)buff;
+
+        while (write_len > UART_USB_JTAG_BUF_SIZE) {
+            usb_serial_jtag_write_bytes((const char *)data, UART_USB_JTAG_BUF_SIZE, 20 / portTICK_PERIOD_MS);
+            write_len -= UART_USB_JTAG_BUF_SIZE;
+            data += UART_USB_JTAG_BUF_SIZE;
+        }
+        if (write_len > 0) {
+            usb_serial_jtag_write_bytes((const char *)data, write_len, 20 / portTICK_PERIOD_MS);
+        }
+        return len;
+    }
+#endif
 
     // Write data back to the UART
     ret = uart_write_bytes(uart_num, (const char *)buff, len);
     if (ret < 0) {
         ESP_LOGI(DBG_TAG, "%s: uart_write_bytes failed(ret=%d)", __func__, ret);
+        return ret;
+    }
+    if (ret > 0) {
+        uart_wait_tx_done(uart_num, pdMS_TO_TICKS(200));
     }
     return ret;
     // --- END: user implements ---
@@ -503,6 +450,18 @@ void tkl_uart_rx_irq_cb_reg(TUYA_UART_NUM_E port_id, TUYA_UART_IRQ_CB rx_cb)
     }
 
     uart_rx_cb[uart_num] = rx_cb;
+
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+    if (tkl_uart_is_usb_jtag_port(uart_num)) {
+        if (s_usb_jtag_thread == NULL) {
+            BaseType_t ret = xTaskCreate(tkl_usb_jtag_rx_process, "usb_jtag_rx", 4096, NULL, 4, &s_usb_jtag_thread);
+            if (ret != pdPASS) {
+                ESP_LOGE(DBG_TAG, "%s: xTaskCreate usb_jtag_rx failed", __func__);
+            }
+        }
+        return;
+    }
+#endif
 
     if (tkl_uart_queue_set == NULL) {
         tkl_uart_queue_set = xQueueCreateSet(MAX_UART_NUM * 2); // Create a queue set that can hold all queues
@@ -569,9 +528,24 @@ int tkl_uart_read(TUYA_UART_NUM_E port_id, void *buff, uint16_t len)
     // --- BEGIN: user implements ---
     int ret;
     uart_port_t uart_num = (uart_port_t)port_id;
-    if (NULL == buff || 0 == len || uart_num > MAX_UART_NUM) {
+    if (NULL == buff || 0 == len || uart_num >= MAX_UART_NUM) {
         return OPRT_INVALID_PARM;
     }
+
+#if TKL_UART0_USE_USB_SERIAL_JTAG
+    if (tkl_uart_is_usb_jtag_port(uart_num)) {
+        uint16_t data_size = s_usb_jtag_read_len - s_usb_jtag_read_offset;
+        if (data_size == 0) {
+            return 0;
+        }
+        if (len > data_size) {
+            len = data_size;
+        }
+        memcpy(buff, s_usb_jtag_read_data + s_usb_jtag_read_offset, len);
+        s_usb_jtag_read_offset += len;
+        return len;
+    }
+#endif
 
     // Read data from the UART
     ret = uart_read_bytes(uart_num, buff, len, 20 / portTICK_PERIOD_MS);
@@ -659,6 +633,3 @@ OPERATE_RET tkl_uart_ioctl(TUYA_UART_NUM_E port_id, uint32_t cmd, void *arg)
     return OPRT_NOT_SUPPORTED;
     // --- END: user implements ---
 }
-
-
-#endif

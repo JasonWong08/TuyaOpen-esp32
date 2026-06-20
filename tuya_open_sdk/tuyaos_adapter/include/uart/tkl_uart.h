@@ -167,6 +167,12 @@ OPERATE_RET tkl_uart_wait_for_data(TUYA_UART_NUM_E port_id, int timeout_ms);
  */
 OPERATE_RET tkl_uart_ioctl(TUYA_UART_NUM_E port_id, uint32_t cmd, void *arg);
 
+/**
+ * @brief Override UART1 TX/RX GPIO before tkl_uart_init(UART1).
+ *        Default on ESP32-S3: TX=17, RX=18 (see tkl_uart.c).
+ */
+void tkl_uart1_set_pins(int tx_gpio, int rx_gpio);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */
