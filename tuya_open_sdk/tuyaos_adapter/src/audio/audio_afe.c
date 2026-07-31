@@ -28,10 +28,15 @@
 ***********************************************************/
 #define TAG                       "audio_afe"
 #define FEED_RB_SIZE              (8 * 1024)
-#define CUSTOM_WAKE_WORD          "ni hao kua dou"
-#define CUSTOM_WAKE_DISPLAY       "你好 Quaddle"
+#define CUSTOM_WAKE_WORD          "hai kua dou"
+#define CUSTOM_WAKE_DISPLAY       "Hi, Quaddle"
 #define CUSTOM_WAKE_THRESHOLD     (0.10f)
 #define CUSTOM_WAKE_DURATION_MS   3000
+#define CUSTOM_WAKE_SAMPLE_RATE   16000
+#define CUSTOM_WAKE_DIAG_MS       5000
+#define AFE_VAD_MIN_SPEECH_MS     512
+#define AFE_VAD_MIN_NOISE_MS      1000
+#define AFE_VAD_DELAY_MS          640
 /***********************************************************
 ***********************typedef define***********************
 ***********************************************************/
@@ -41,6 +46,7 @@ typedef struct {
     TKL_THREAD_HANDLE   thread;
     TUYA_RINGBUFF_T     rb;
     TKL_MUTEX_HANDLE    rb_mutex;
+    TKL_MUTEX_HANDLE    multinet_mutex;
     uint32_t            uint_size;
 
     esp_afe_sr_iface_t *afe_iface;
@@ -50,8 +56,17 @@ typedef struct {
     int16_t            *multinet_buf;
     uint32_t            multinet_chunk;
     uint32_t            multinet_fill;
-    volatile bool       multinet_enabled;
-    bool                multinet_was_enabled;
+    bool                multinet_enabled;
+    uint32_t            multinet_frames;
+    uint32_t            multinet_detect_calls;
+    uint32_t            multinet_timeouts;
+    int16_t             multinet_peak;
+    uint64_t            multinet_square_sum;
+    uint64_t            multinet_abs_sum;
+    uint32_t            multinet_sample_count;
+    vad_state_t         multinet_vad_state;
+    bool                multinet_vad_known;
+    SYS_TIME_T          multinet_diag_ms;
 }AUDIO_AFE_PROCE_T;
 
 /***********************************************************
@@ -62,21 +77,79 @@ static AUDIO_AFE_WAKEUP_CB sg_afe_wakeup_cb = NULL;
 static AUDIO_AFE_VAD_CB sg_afe_vad_cb = NULL;
 static AUDIO_AFE_OUTPUT_CB sg_afe_output_cb = NULL;
 
-static void __multinet_detect(const int16_t *samples, uint32_t sample_count)
+static uint32_t __integer_sqrt(uint64_t value)
 {
-    if (!sg_afe_proce.multinet || !sg_afe_proce.multinet_data || !sg_afe_proce.multinet_buf) {
-        return;
+    uint64_t result = 0;
+    uint64_t bit = (uint64_t)1 << 62;
+
+    while (bit > value) {
+        bit >>= 2;
     }
-    if (!sg_afe_proce.multinet_enabled) {
-        if (sg_afe_proce.multinet_was_enabled) {
-            sg_afe_proce.multinet->clean(sg_afe_proce.multinet_data);
-            sg_afe_proce.multinet_was_enabled = false;
+    while (bit != 0) {
+        if (value >= result + bit) {
+            value -= result + bit;
+            result = (result >> 1) + bit;
+        } else {
+            result >>= 1;
         }
-        sg_afe_proce.multinet_fill = 0;
+        bit >>= 2;
+    }
+    return (uint32_t)result;
+}
+
+static void __multinet_log_result(const esp_mn_results_t *result)
+{
+    if (!result) {
+        ESP_LOGW(TAG, "MultiNet detected without result");
         return;
     }
 
-    sg_afe_proce.multinet_was_enabled = true;
+    ESP_LOGI(TAG, "MultiNet result: num=%d string='%s' raw='%s'", result->num, result->string,
+             result->raw_string);
+    for (int i = 0; i < result->num && i < ESP_MN_RESULT_MAX_NUM; i++) {
+        ESP_LOGI(TAG, "MultiNet candidate[%d]: command=%d phrase=%d probability=%.3f", i, result->command_id[i],
+                 result->phrase_id[i], result->prob[i]);
+    }
+}
+
+static void __multinet_detect(const int16_t *samples, uint32_t sample_count, vad_state_t vad_state)
+{
+    bool wakeup = false;
+
+    if (!sg_afe_proce.multinet || !sg_afe_proce.multinet_data || !sg_afe_proce.multinet_buf ||
+        !sg_afe_proce.multinet_mutex) {
+        return;
+    }
+
+    tkl_mutex_lock(sg_afe_proce.multinet_mutex);
+    if (!sg_afe_proce.multinet_enabled) {
+        sg_afe_proce.multinet_fill = 0;
+        tkl_mutex_unlock(sg_afe_proce.multinet_mutex);
+        return;
+    }
+
+    int32_t peak = sg_afe_proce.multinet_peak;
+    for (uint32_t i = 0; i < sample_count; i++) {
+        int32_t value = samples[i];
+        if (value < 0) {
+            value = -value;
+        }
+        if (value > peak) {
+            peak = value;
+        }
+        sg_afe_proce.multinet_abs_sum += (uint32_t)value;
+        sg_afe_proce.multinet_square_sum += (uint64_t)value * (uint64_t)value;
+    }
+    sg_afe_proce.multinet_peak = (int16_t)(peak > INT16_MAX ? INT16_MAX : peak);
+    sg_afe_proce.multinet_sample_count += sample_count;
+    sg_afe_proce.multinet_frames++;
+    if (!sg_afe_proce.multinet_vad_known || sg_afe_proce.multinet_vad_state != vad_state) {
+        int previous_vad = sg_afe_proce.multinet_vad_known ? sg_afe_proce.multinet_vad_state : -1;
+        ESP_LOGD(TAG, "MultiNet VAD: %d -> %d, peak=%d", previous_vad, vad_state, sg_afe_proce.multinet_peak);
+        sg_afe_proce.multinet_vad_known = true;
+    }
+    sg_afe_proce.multinet_vad_state = vad_state;
+
     while (sample_count > 0 && sg_afe_proce.multinet_enabled) {
         uint32_t need = sg_afe_proce.multinet_chunk - sg_afe_proce.multinet_fill;
         uint32_t copy = sample_count < need ? sample_count : need;
@@ -88,25 +161,63 @@ static void __multinet_detect(const int16_t *samples, uint32_t sample_count)
         if (sg_afe_proce.multinet_fill == sg_afe_proce.multinet_chunk) {
             esp_mn_state_t state = sg_afe_proce.multinet->detect(sg_afe_proce.multinet_data,
                                                                  sg_afe_proce.multinet_buf);
+            sg_afe_proce.multinet_detect_calls++;
             sg_afe_proce.multinet_fill = 0;
             if (state == ESP_MN_STATE_DETECTED) {
                 esp_mn_results_t *result = sg_afe_proce.multinet->get_results(sg_afe_proce.multinet_data);
-                if (result && result->num > 0 && result->command_id[0] == 1) {
+                __multinet_log_result(result);
+                for (int i = 0; result && i < result->num && i < ESP_MN_RESULT_MAX_NUM; i++) {
+                    if (result->command_id[i] == 1) {
+                        wakeup = true;
+                        break;
+                    }
+                }
+                if (wakeup) {
                     ESP_LOGI(TAG, "custom wake word detected: %s (%s), probability:%.3f", CUSTOM_WAKE_DISPLAY,
                              CUSTOM_WAKE_WORD, result->prob[0]);
                     sg_afe_proce.multinet_enabled = false;
                     sg_afe_proce.multinet->clean(sg_afe_proce.multinet_data);
-                    sg_afe_proce.multinet_was_enabled = false;
-                    if (sg_afe_wakeup_cb) {
-                        sg_afe_wakeup_cb();
-                    }
                     break;
                 }
                 sg_afe_proce.multinet->clean(sg_afe_proce.multinet_data);
             } else if (state == ESP_MN_STATE_TIMEOUT) {
+                sg_afe_proce.multinet_timeouts++;
+                esp_mn_results_t *result = sg_afe_proce.multinet->get_results(sg_afe_proce.multinet_data);
+                if (result && (result->string[0] != '\0' || result->raw_string[0] != '\0')) {
+                    ESP_LOGD(TAG, "MultiNet timeout result: string='%s' raw='%s'", result->string,
+                             result->raw_string);
+                }
                 sg_afe_proce.multinet->clean(sg_afe_proce.multinet_data);
             }
         }
+    }
+
+    SYS_TIME_T now_ms = tkl_system_get_millisecond();
+    if ((now_ms - sg_afe_proce.multinet_diag_ms) >= CUSTOM_WAKE_DIAG_MS) {
+        uint32_t rms = 0;
+        uint32_t avg_abs = 0;
+        if (sg_afe_proce.multinet_sample_count > 0) {
+            rms = __integer_sqrt(sg_afe_proce.multinet_square_sum / sg_afe_proce.multinet_sample_count);
+            avg_abs = (uint32_t)(sg_afe_proce.multinet_abs_sum / sg_afe_proce.multinet_sample_count);
+        }
+        sg_afe_proce.multinet_diag_ms = now_ms;
+        ESP_LOGD(TAG, "MultiNet health: frames=%lu detect=%lu timeout=%lu peak=%d rms=%lu avg_abs=%lu vad=%d "
+                      "fill=%lu/%lu",
+                 (unsigned long)sg_afe_proce.multinet_frames, (unsigned long)sg_afe_proce.multinet_detect_calls,
+                 (unsigned long)sg_afe_proce.multinet_timeouts, sg_afe_proce.multinet_peak,
+                 (unsigned long)rms, (unsigned long)avg_abs, sg_afe_proce.multinet_vad_state,
+                 (unsigned long)sg_afe_proce.multinet_fill,
+                 (unsigned long)sg_afe_proce.multinet_chunk);
+        sg_afe_proce.multinet_peak = 0;
+        sg_afe_proce.multinet_square_sum = 0;
+        sg_afe_proce.multinet_abs_sum = 0;
+        sg_afe_proce.multinet_sample_count = 0;
+    }
+    tkl_mutex_unlock(sg_afe_proce.multinet_mutex);
+
+    /* The callback disables KWS again, so it must run outside multinet_mutex. */
+    if (wakeup && sg_afe_wakeup_cb) {
+        sg_afe_wakeup_cb();
     }
 }
 
@@ -159,7 +270,7 @@ static void __afe_detect_task(void *arg)
         }
 
         if (res->data && res->data_size > 0) {
-            __multinet_detect(res->data, (uint32_t)res->data_size / sizeof(int16_t));
+            __multinet_detect(res->data, (uint32_t)res->data_size / sizeof(int16_t), res->vad_state);
         }
 
         // ESP_LOGI(TAG, "vad state: %d", res->vad_state);
@@ -197,9 +308,14 @@ static OPERATE_RET __esp_afe_init(void)
     afe_config->ns_init = false;
     afe_config->vad_init = true;
     afe_config->vad_mode = VAD_MODE_0;
-    afe_config->vad_min_speech_ms = 128*4;
-    afe_config->vad_min_noise_ms = 500;
-    afe_config->vad_delay_ms = 128*2;
+    /* Keep the existing speech gate to avoid false triggers, but retain more
+     * pre-roll than the gate duration. Otherwise short phrases such as
+     * "zai jian" can lose their first syllable before VAD becomes active. */
+    afe_config->vad_min_speech_ms = AFE_VAD_MIN_SPEECH_MS;
+    afe_config->vad_min_noise_ms = AFE_VAD_MIN_NOISE_MS;
+    afe_config->vad_delay_ms = AFE_VAD_DELAY_MS;
+    ESP_LOGI(TAG, "VAD timing: speech=%dms noise=%dms pre-roll=%dms", AFE_VAD_MIN_SPEECH_MS,
+             AFE_VAD_MIN_NOISE_MS, AFE_VAD_DELAY_MS);
     afe_config->afe_perferred_core = 1;
     afe_config->afe_perferred_priority = 1;
     afe_config->agc_init = false;
@@ -226,29 +342,63 @@ static OPERATE_RET __esp_afe_init(void)
         goto __EXIT;
     }
     sg_afe_proce.multinet = esp_mn_handle_from_name(mn_name);
+    if (!sg_afe_proce.multinet || !sg_afe_proce.multinet->create || !sg_afe_proce.multinet->detect ||
+        !sg_afe_proce.multinet->get_results || !sg_afe_proce.multinet->clean) {
+        ESP_LOGE(TAG, "Invalid MultiNet interface: %s", mn_name);
+        rt = OPRT_COM_ERROR;
+        goto __EXIT;
+    }
     sg_afe_proce.multinet_data = sg_afe_proce.multinet->create(mn_name, CUSTOM_WAKE_DURATION_MS);
     if (!sg_afe_proce.multinet_data) {
         ESP_LOGE(TAG, "Failed to create MultiNet model: %s", mn_name);
         rt = OPRT_COM_ERROR;
         goto __EXIT;
     }
-    sg_afe_proce.multinet->set_det_threshold(sg_afe_proce.multinet_data, CUSTOM_WAKE_THRESHOLD);
-    esp_mn_commands_clear();
+    if (esp_mn_commands_alloc(sg_afe_proce.multinet, sg_afe_proce.multinet_data) != ESP_OK ||
+        esp_mn_commands_clear() != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize MultiNet command table");
+        rt = OPRT_COM_ERROR;
+        goto __EXIT;
+    }
     if (esp_mn_commands_add(1, CUSTOM_WAKE_WORD) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to add custom wake word: %s", CUSTOM_WAKE_WORD);
         rt = OPRT_COM_ERROR;
         goto __EXIT;
     }
-    (void)esp_mn_commands_update();
+    esp_mn_error_t *command_error = esp_mn_commands_update();
+    if (command_error) {
+        ESP_LOGE(TAG, "Failed to update MultiNet commands, invalid phrases: %d", command_error->num);
+        for (int i = 0; i < command_error->num; i++) {
+            if (command_error->phrases[i]) {
+                ESP_LOGE(TAG, "Invalid phrase: command=%d string='%s'", command_error->phrases[i]->command_id,
+                         command_error->phrases[i]->string);
+            }
+        }
+        rt = OPRT_COM_ERROR;
+        goto __EXIT;
+    }
+    if (sg_afe_proce.multinet->set_det_threshold(sg_afe_proce.multinet_data, CUSTOM_WAKE_THRESHOLD) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set MultiNet threshold: %.2f", CUSTOM_WAKE_THRESHOLD);
+        rt = OPRT_COM_ERROR;
+        goto __EXIT;
+    }
     sg_afe_proce.multinet->print_active_speech_commands(sg_afe_proce.multinet_data);
+    int multinet_sample_rate = sg_afe_proce.multinet->get_samp_rate(sg_afe_proce.multinet_data);
     sg_afe_proce.multinet_chunk = sg_afe_proce.multinet->get_samp_chunksize(sg_afe_proce.multinet_data);
+    if (multinet_sample_rate != CUSTOM_WAKE_SAMPLE_RATE || sg_afe_proce.multinet_chunk == 0) {
+        ESP_LOGE(TAG, "Invalid MultiNet audio format: sample_rate=%d chunk=%lu", multinet_sample_rate,
+                 (unsigned long)sg_afe_proce.multinet_chunk);
+        rt = OPRT_COM_ERROR;
+        goto __EXIT;
+    }
     sg_afe_proce.multinet_buf = tkl_system_malloc(sg_afe_proce.multinet_chunk * sizeof(int16_t));
     if (!sg_afe_proce.multinet_buf) {
         rt = OPRT_MALLOC_FAILED;
         goto __EXIT;
     }
-    ESP_LOGI(TAG, "Custom wake ready: '%s' (%s), threshold:%.2f, chunk:%lu", CUSTOM_WAKE_DISPLAY,
-             CUSTOM_WAKE_WORD, CUSTOM_WAKE_THRESHOLD, (unsigned long)sg_afe_proce.multinet_chunk);
+    ESP_LOGI(TAG, "Custom wake ready: '%s' (%s), threshold:%.2f, sample_rate:%d, chunk:%lu", CUSTOM_WAKE_DISPLAY,
+             CUSTOM_WAKE_WORD, CUSTOM_WAKE_THRESHOLD, multinet_sample_rate,
+             (unsigned long)sg_afe_proce.multinet_chunk);
 
     // get required data size
     int chunksize = sg_afe_proce.afe_iface->get_feed_chunksize(sg_afe_proce.afe_data);
@@ -278,6 +428,12 @@ OPERATE_RET audio_afe_processor_init(void)
     rt = tkl_mutex_create_init(&sg_afe_proce.rb_mutex);
     if (OPRT_OK != rt) {
         ESP_LOGE(TAG, "Failed to create rb mutex");
+        return rt;
+    }
+
+    rt = tkl_mutex_create_init(&sg_afe_proce.multinet_mutex);
+    if (OPRT_OK != rt) {
+        ESP_LOGE(TAG, "Failed to create MultiNet mutex");
         return rt;
     }
 
@@ -361,13 +517,34 @@ void audio_afe_register_output_cb(AUDIO_AFE_OUTPUT_CB cb)
 
 OPERATE_RET audio_afe_wakenet_set(bool enable)
 {
-    if (!sg_afe_proce.is_init || !sg_afe_proce.multinet || !sg_afe_proce.multinet_data) {
+    if (!sg_afe_proce.is_init || !sg_afe_proce.multinet || !sg_afe_proce.multinet_data ||
+        !sg_afe_proce.multinet_mutex) {
         return OPRT_RESOURCE_NOT_READY;
     }
+
+    tkl_mutex_lock(sg_afe_proce.multinet_mutex);
+    if (sg_afe_proce.multinet_enabled == enable) {
+        tkl_mutex_unlock(sg_afe_proce.multinet_mutex);
+        ESP_LOGD(TAG, "Custom wake '%s' already %s", CUSTOM_WAKE_WORD, enable ? "enabled" : "disabled");
+        return OPRT_OK;
+    }
+
+    sg_afe_proce.multinet->clean(sg_afe_proce.multinet_data);
+    sg_afe_proce.multinet_fill = 0;
     sg_afe_proce.multinet_enabled = enable;
     if (enable) {
-        sg_afe_proce.afe_iface->reset_buffer(sg_afe_proce.afe_data);
+        sg_afe_proce.multinet_frames = 0;
+        sg_afe_proce.multinet_detect_calls = 0;
+        sg_afe_proce.multinet_timeouts = 0;
+        sg_afe_proce.multinet_peak = 0;
+        sg_afe_proce.multinet_square_sum = 0;
+        sg_afe_proce.multinet_abs_sum = 0;
+        sg_afe_proce.multinet_sample_count = 0;
+        sg_afe_proce.multinet_vad_known = false;
+        sg_afe_proce.multinet_diag_ms = tkl_system_get_millisecond();
     }
+    tkl_mutex_unlock(sg_afe_proce.multinet_mutex);
+
     ESP_LOGI(TAG, "Custom wake '%s' %s", CUSTOM_WAKE_WORD, enable ? "enabled" : "disabled");
     return OPRT_OK;
 }
