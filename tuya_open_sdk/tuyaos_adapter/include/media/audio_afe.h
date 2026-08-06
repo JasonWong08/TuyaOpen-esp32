@@ -24,6 +24,7 @@ extern "C" {
 ***********************************************************/
 typedef void (*AUDIO_AFE_WAKEUP_CB)(void);
 typedef void (*AUDIO_AFE_VAD_CB)(vad_state_t state);
+typedef void (*AUDIO_AFE_OUTPUT_CB)(uint8_t *data, uint32_t len);
 
 /***********************************************************
 ********************function declaration********************
@@ -39,6 +40,10 @@ void auio_afe_processor_end(void);
 void auio_afe_register_wakeup_cb(AUDIO_AFE_WAKEUP_CB cb);
 
 void auio_afe_register_vad_cb(AUDIO_AFE_VAD_CB cb);
+
+void audio_afe_register_output_cb(AUDIO_AFE_OUTPUT_CB cb);
+
+OPERATE_RET audio_afe_wakenet_set(bool enable);
 
 #ifdef __cplusplus
 }

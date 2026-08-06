@@ -40,6 +40,10 @@ static bool sg_is_kws_enable = false;
 static void __afe_wakeup_callback(void)
 {
     if(true == sg_is_kws_enable && sg_wakeup_cb) {
+        sg_is_kws_enable = false;
+        audio_afe_wakenet_set(false);
+        /* Tuya's public enum has no custom-word value; the mode layer only
+         * needs a wake event, so reuse the existing ESP32 wake event ID. */
         sg_wakeup_cb(TKL_KWS_WAKEUP_NIHAO_XIAOZHI);
     }
 }
@@ -61,23 +65,19 @@ OPERATE_RET tkl_kws_reg_wakeup_cb(TKL_KWS_WAKEUP_CB wakeup_cb)
 OPERATE_RET tkl_kws_enable(void)
 {
     sg_is_kws_enable = true;
-
-    return OPRT_OK;
+    return audio_afe_wakenet_set(true);
 }
 
 OPERATE_RET tkl_kws_disable(void)
 {
     sg_is_kws_enable = false;
-
-    return OPRT_OK;
+    return audio_afe_wakenet_set(false);
 }
 
 OPERATE_RET tkl_kws_deinit(void)
 {
     return OPRT_OK;
 }
-
-
 
 
 
